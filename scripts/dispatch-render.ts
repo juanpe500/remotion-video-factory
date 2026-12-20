@@ -3,7 +3,7 @@
  *
  * Builds a throwaway `render/<slug>` branch off origin/main containing ONLY this
  * video's scaffold (content/<slug>/**, src/videos/<slug>/**), pushes it, and
- * triggers the `render-video.yml` workflow — which runs the pipeline (audio ->
+ * triggers the `matrix-render.yml` workflow — which runs the pipeline (audio ->
  * captions -> images -> render) + upload-savagescroll on a dedicated GitHub
  * runner (~10x faster than this saturated, GPU-less host, and free on a public
  * repo). Root.tsx auto-discovers videos, so the branch needs no registration edit.
@@ -13,10 +13,10 @@
  * Env:
  *   GITHUB_TOKEN — fine-grained PAT with Contents:write + Actions:write on the repo.
  */
+import "dotenv/config"; // load /app/.env → GITHUB_TOKEN
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import "dotenv/config"; // load /app/.env → GITHUB_TOKEN
 import { agentLog } from "./lib/agentlog";
 
 const REPO = "juanpe500/remotion-video-factory";
@@ -42,10 +42,6 @@ async function main() {
   }
 
   const branch = `render/${slug}`;
-
-  // /app is owned by a different user than the one git runs as (container bind
-  // mount) — git refuses with "dubious ownership" without this.
-  try { run(`git config --global --add safe.directory '*'`); } catch { /* best effort */ }
 
   // 1. A clean worktree at origin/main — sidesteps this container's dirty tree
   //    (old video dirs, a modified Root.tsx from past runs). origin/main carries
@@ -77,7 +73,7 @@ async function main() {
   // 4. Trigger the render workflow on that branch. composition id === slug.
   const inputs = { slug, composition_id: slug, page_id: pageId, subpage_id: subpageId, mode };
   const res = await fetch(
-    `https://api.github.com/repos/${REPO}/actions/workflows/render-video.yml/dispatches`,
+    `https://api.github.com/repos/${REPO}/actions/workflows/matrix-render.yml/dispatches`,
     {
       method: "POST",
       headers: {
@@ -91,10 +87,10 @@ async function main() {
   if (res.status !== 204) {
     throw new Error(`workflow_dispatch failed: HTTP ${res.status} — ${(await res.text()).slice(0, 300)}`);
   }
-  agentLog(`[dispatch] render-video.yml triggered for ${slug} (page=${pageId || "none"} subpage=${subpageId || "none"} mode=${mode})`);
+  agentLog(`[dispatch] matrix-render.yml triggered for ${slug} (page=${pageId || "none"} subpage=${subpageId || "none"} mode=${mode})`);
   console.log(
     `\n✅ Dispatched GitHub Actions render for "${slug}".\n` +
-      `   branch: ${branch} · workflow: render-video.yml\n` +
+      `   branch: ${branch} · workflow: matrix-render.yml (parallel)\n` +
       `   The render + upload run on GitHub now (this container did NOT render).\n` +
       `   Watch: https://github.com/${REPO}/actions\n`,
   );
