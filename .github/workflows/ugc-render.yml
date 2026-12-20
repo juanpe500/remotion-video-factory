@@ -1,0 +1,206 @@
+name: UGC render (influenciamos)
+
+# Parallel render for influenciamos.com client videos. Same split as
+# matrix-render.yml (prep -> N frame-range chunks -> stitch) but its own case:
+#   - narration in any language with a chosen Fish voice (not the channel voice)
+#   - multilingual whisper captions (scripts/ugc-captions.ts, explicit language)
+#   - optional music bed: content/<slug>/music.mp3 is mixed under the narration
+#   - color emoji font on the runners (the effects use emoji)
+#   - no savagescroll upload: the mp4 is left as an artifact for review
+#
+# Scaffold on the ref: content/<slug>/script.txt, src/videos/<slug>/styles/Terminal.tsx,
+# optional content/<slug>/images/sources.json (+ committed public/<slug>/images).
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: "content/<slug> to render (= composition id)"
+        required: true
+      voice_id:
+        description: "Fish voice (reference_id)"
+        required: false
+        default: "3f45a7fd7a614655a61eb7027b955783"
+      language:
+        description: "narration language for whisper (es, en, ...)"
+        required: false
+        default: "es"
+      fish_model:
+        description: "Fish model header (empty = tts.ts default)"
+        required: false
+        default: ""
+      max_audio_seconds:
+        description: "narration length budget"
+        required: false
+        default: "150"
+      music_volume:
+        description: "music bed volume under the voice (0-1)"
+        required: false
+        default: "0.14"
+      frames_per_chunk:
+        description: "target frames per chunk"
+        required: false
+        default: "180"
+      max_chunks:
+        description: "cap on parallel chunks"
+        required: false
+        default: "20"
+
+env:
+  SLUG: ${{ inputs.slug }}
+
+jobs:
+  prep:
+    name: Prep assets + plan
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.plan.outputs.chunks }}
+    env:
+      TTS_PROVIDER: fish
+      FISH_BASE_URL: https://api.fish.audio
+      FISH_AUDIO_API_KEY: ${{ secrets.FISH_AUDIO_API_KEY }}
+      FISH_AUDIO_DEFAULT_VOICE_ID: ${{ secrets.FISH_AUDIO_DEFAULT_VOICE_ID }}
+      MAX_AUDIO_SECONDS: ${{ inputs.max_audio_seconds }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install deps
+        run: |
+          npm ci
+          npm i --no-save @remotion/bundler@4.0.512 @remotion/renderer@4.0.512
+
+      - name: Generate narration (Fish)
+        run: |
+          [ -n "${{ inputs.fish_model }}" ] && export FISH_MODEL="${{ inputs.fish_model }}"
+          npx tsx scripts/generate-audio.ts "$SLUG" --voice "${{ inputs.voice_id }}"
+      - name: Captions (multilingual whisper)
+        run: npx tsx scripts/ugc-captions.ts "$SLUG" "${{ inputs.language }}"
+      - name: Images (only if not committed)
+        run: |
+          if [ -f "content/$SLUG/images/sources.json" ] && [ -z "$(ls -A public/$SLUG/images 2>/dev/null)" ]; then
+            npx tsx scripts/generate-images.ts "$SLUG"
+          else
+            echo "images already in public/$SLUG/images (or no manifest); skipping"
+          fi
+
+      - name: Compute frame count + chunk plan
+        id: plan
+        run: |
+          set -e
+          npx tsx scripts/frame-count.ts "$SLUG" "$SLUG" || true
+          TOTAL=$(cat frames.txt)
+          if ! [ "$TOTAL" -gt 0 ] 2>/dev/null; then echo "frame-count failed (got '$TOTAL')"; exit 1; fi
+          FPC=${{ inputs.frames_per_chunk }}
+          MAX=${{ inputs.max_chunks }}
+          N=$(( (TOTAL + FPC - 1) / FPC ))
+          if [ "$N" -gt "$MAX" ]; then N=$MAX; FPC=$(( (TOTAL + N - 1) / N )); fi
+          json="["; i=0; s=0
+          while [ "$s" -lt "$TOTAL" ]; do
+            e=$(( s + FPC - 1 )); [ "$e" -gt $(( TOTAL - 1 )) ] && e=$(( TOTAL - 1 ))
+            [ "$json" != "[" ] && json="$json,"
+            json="$json{\"i\":$i,\"s\":$s,\"e\":$e}"
+            i=$(( i + 1 )); s=$(( s + FPC ))
+          done
+          json="$json]"
+          echo "chunks=$json" >> "$GITHUB_OUTPUT"
+          echo "=== plan: $TOTAL frames -> $i chunks of ~$FPC ==="; echo "$json"
+
+      - name: Package assets
+        run: tar czf assets.tgz -C public "$SLUG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: assets.tgz
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.slug }}-narration
+          path: |
+            public/${{ inputs.slug }}/audio.mp3
+            public/${{ inputs.slug }}/captions.json
+          retention-days: 7
+
+  render:
+    name: "Render frames ${{ matrix.chunk.s }}-${{ matrix.chunk.e }}"
+    needs: prep
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: ${{ fromJSON(needs.prep.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install ffmpeg + emoji font
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-color-emoji && fc-cache -f
+      - name: Install deps
+        run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: .
+      - run: mkdir -p public && tar xzf assets.tgz -C public
+      - name: Render chunk (muted)
+        run: |
+          S=$(date +%s)
+          npx remotion render "$SLUG" "out/chunk-${{ matrix.chunk.i }}.mp4" \
+            --frames=${{ matrix.chunk.s }}-${{ matrix.chunk.e }} --muted
+          echo "=== chunk ${{ matrix.chunk.i }} took $(( $(date +%s) - S ))s ==="
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk.i }}
+          path: out/chunk-${{ matrix.chunk.i }}.mp4
+          retention-days: 1
+
+  merge:
+    name: Stitch + mix
+    needs: [prep, render]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: .
+      - run: mkdir -p public && tar xzf assets.tgz -C public
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: chunks
+          merge-multiple: true
+      - name: Concat chunks + mix narration and music
+        run: |
+          set -e
+          mkdir -p out
+          ls chunks/*.mp4 | sort -V | while read -r f; do echo "file '$PWD/$f'"; done > list.txt
+          cat list.txt
+          ffmpeg -v error -y -f concat -safe 0 -i list.txt -c copy out/video.mp4
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 out/video.mp4)
+          FADE=$(awk -v d="$DUR" 'BEGIN{printf "%.2f", d-2.5}')
+          MUSIC="content/$SLUG/music.mp3"
+          if [ -f "$MUSIC" ]; then
+            ffmpeg -y -i out/video.mp4 -i "public/$SLUG/audio.mp3" -stream_loop -1 -i "$MUSIC" \
+              -filter_complex "[2:a]volume=${{ inputs.music_volume }},atrim=0:$DUR,afade=t=out:st=$FADE:d=2.5[m];[1:a]apad[v];[v][m]amix=inputs=2:duration=shortest:normalize=0[a]" \
+              -map 0:v:0 -map "[a]" -t "$DUR" \
+              -c:v libx264 -pix_fmt yuv420p -crf 18 -preset veryfast -c:a aac -b:a 192k "out/$SLUG.mp4"
+          else
+            ffmpeg -y -i out/video.mp4 -i "public/$SLUG/audio.mp3" -map 0:v:0 -map 1:a:0 \
+              -c:v libx264 -pix_fmt yuv420p -crf 18 -preset veryfast -c:a aac -b:a 192k "out/$SLUG.mp4"
+          fi
+          ls -la "out/$SLUG.mp4"
+          ffprobe -v error -show_entries format=duration -of default=nk=1:nw=1 "out/$SLUG.mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.slug }}-mp4
+          path: out/${{ inputs.slug }}.mp4
+          retention-days: 7

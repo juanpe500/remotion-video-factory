@@ -22,3 +22,8 @@ public/**/audio.wav
 content/bidtier/
 public/bidtier/
 src/videos/bidtier/
+
+# Local Viclix project-link file (needed on disk by the `viclix` CLI, but keep
+# it out of the repo root — no secrets in it, just project_id/url). Untracked
+# with `git rm --cached .viclix`; leaves the local file intact.
+.viclix

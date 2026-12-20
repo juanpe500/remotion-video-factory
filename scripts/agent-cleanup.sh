@@ -29,4 +29,13 @@ pkill -9 -f "chrome_crashpad" 2>/dev/null
 rm -rf /app/.rendertmp/* 2>/dev/null
 
 echo "[agent-cleanup] killed leftover render/pipeline processes + cleared .rendertmp"
+
+# Ensure the pipeline's node_modules exist in the mounted /app. They're gitignored
+# (so a checkout doesn't carry them) and a FULL redeploy re-clones /app and wipes
+# them — after which the pipeline tooling (tsx, remotion, puppeteer) is gone. This
+# is the single entry_script, so it must both clean stale processes AND guarantee
+# deps. agent-prep is idempotent: instant when node_modules is already populated,
+# a one-time `npm ci` when it isn't. Runs from /app (docker exec -w /app).
+bash scripts/agent-prep.sh || echo "[agent-cleanup] WARNING: agent-prep failed — node_modules may be missing"
+
 exit 0

@@ -1,0 +1,39 @@
+{
+  "slug": "influenciamos-0102",
+  "jobs": [
+    {
+      "out": "home-mobile.jpg",
+      "type": "url",
+      "url": "https://influenciamos.com/?lang=es",
+      "viewport": { "width": 430, "height": 932 },
+      "hide": ["[class*=cookie]", "[id*=cookie]"],
+      "waitFor": 1500,
+      "note": "Order form, step 1 — what the phone mockup shows."
+    },
+    {
+      "out": "ejemplos-mobile.jpg",
+      "type": "url",
+      "url": "https://influenciamos.com/ejemplos?lang=es",
+      "viewport": { "width": 430, "height": 932 },
+      "hide": ["[class*=cookie]", "[id*=cookie]"],
+      "waitFor": 1500
+    },
+    {
+      "out": "home-desktop.jpg",
+      "type": "url",
+      "url": "https://influenciamos.com/?lang=es",
+      "viewport": { "width": 1440, "height": 900 },
+      "hide": ["[class*=cookie]", "[id*=cookie]"],
+      "waitFor": 1500,
+      "note": "Laptop mockup."
+    },
+    {
+      "out": "ejemplos-desktop.jpg",
+      "type": "url",
+      "url": "https://influenciamos.com/ejemplos?lang=es",
+      "viewport": { "width": 1440, "height": 900 },
+      "hide": ["[class*=cookie]", "[id*=cookie]"],
+      "waitFor": 1500
+    }
+  ]
+}
