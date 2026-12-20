@@ -36,7 +36,7 @@ on:
       music_volume:
         description: "music bed volume under the voice (0-1)"
         required: false
-        default: "0.14"
+        default: "0.3"
       frames_per_chunk:
         description: "target frames per chunk"
         required: false
@@ -74,10 +74,10 @@ jobs:
           npm ci
           npm i --no-save @remotion/bundler@4.0.512 @remotion/renderer@4.0.512
 
-      - name: Generate narration (Fish)
+      - name: Generate narration (Fish, + sped-up rap block if the script has one)
         run: |
           [ -n "${{ inputs.fish_model }}" ] && export FISH_MODEL="${{ inputs.fish_model }}"
-          npx tsx scripts/generate-audio.ts "$SLUG" --voice "${{ inputs.voice_id }}"
+          npx tsx scripts/ugc-audio.ts "$SLUG" --voice "${{ inputs.voice_id }}"
       - name: Captions (multilingual whisper)
         run: npx tsx scripts/ugc-captions.ts "$SLUG" "${{ inputs.language }}"
       - name: Images (only if not committed)
@@ -123,6 +123,7 @@ jobs:
           path: |
             public/${{ inputs.slug }}/audio.mp3
             public/${{ inputs.slug }}/captions.json
+            public/${{ inputs.slug }}/segments.json
           retention-days: 7
 
   render:

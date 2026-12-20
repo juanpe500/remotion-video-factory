@@ -60,6 +60,20 @@ function useCaptions(): Caption[] | null {
   return caps;
 }
 
+type Segments = { rapStartMs?: number; rapEndMs?: number };
+function useSegments(): Segments | null {
+  const [seg, setSeg] = useState<Segments | null>(null);
+  const [handle] = useState(() => delayRender("segments"));
+  useEffect(() => {
+    fetch(staticFile(`${SLUG}/segments.json`))
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((s: Segments) => setSeg(s))
+      .catch(() => setSeg({}))
+      .finally(() => continueRender(handle));
+  }, [handle]);
+  return seg;
+}
+
 // ------------------------------------------------------------- timeline
 const norm = (s: string) =>
   s
@@ -79,9 +93,20 @@ function toWords(caps: Caption[]): Word[] {
   return out.map((o) => ({ ...o, w: norm(o.w) }));
 }
 
-type Timeline = { intro: number; steps: number; s: number[]; fx: number; price: number; comp: number; cta: number; end: number };
+type Timeline = {
+  intro: number;
+  steps: number;
+  s: number[];
+  fx: number;
+  rap: number;
+  rapEnd: number;
+  price: number;
+  comp: number;
+  cta: number;
+  end: number;
+};
 
-function buildTimeline(caps: Caption[], endFrame: number): Timeline {
+function buildTimeline(caps: Caption[], endFrame: number, seg: Segments): Timeline {
   const ws = toWords(caps);
   const T = (endFrame / FPS) * 1000;
   let last = 0;
@@ -98,9 +123,13 @@ function buildTimeline(caps: Caption[], endFrame: number): Timeline {
   const s3 = find(/^(tres|3)$/, s2 + 500, 0.31);
   const s4 = find(/^(cuatro|4)$/, s3 + 500, 0.36);
   const s5 = find(/^(cinco|5)$/, s4 + 500, 0.41);
-  const fx = find(/^efectos$/, s5 + 1500, 0.47);
+  const fx = find(/^efectos$/, s5 + 1500, 0.4);
+  // the sped-up names block (scripts/ugc-audio.ts) drives the montage
+  const rap = seg.rapStartMs ?? fx + 1500;
+  const rapEnd = seg.rapEndMs ?? rap + 0.35 * T;
+  last = Math.max(last, rapEnd);
   // "¿El precio?" — not "contador de precio" from the effects list
-  const price = find(/^precio$/, fx + 5000, 0.8, /^el$/);
+  const price = find(/^precio$/, rapEnd, 0.8, /^el$/);
   const comp = find(/^competencia$/, price + 1000, 0.88);
   const cta = find(/^entra$/, comp + 1000, 0.93);
   const toF = (ms: number) => Math.round((ms / 1000) * FPS);
@@ -109,6 +138,8 @@ function buildTimeline(caps: Caption[], endFrame: number): Timeline {
     steps: toF(steps),
     s: [s1, s2, s3, s4, s5].map(toF),
     fx: toF(fx),
+    rap: toF(rap),
+    rapEnd: toF(rapEnd),
     price: toF(price),
     comp: toF(comp),
     cta: toF(cta),
@@ -378,12 +409,31 @@ function Step({ n, f, d }: SP & { n: number }) {
   );
 }
 
-// Every catalog effect, in catalog order, each labeled with its name.
+// Every catalog effect, in catalog order, each labeled with its name. The voice raps the
+// names in the same order, so each effect gets screen time proportional to its name's length.
+const FX_WEIGHTS = EFFECTS.map(([, name]) => name.length + 4);
+const FX_TOTAL = FX_WEIGHTS.reduce((s, w) => s + w, 0);
 function Montage({ f, d }: SP) {
   const n = EFFECTS.length;
-  const per = Math.max(6, d / n);
-  const idx = Math.min(n - 1, Math.floor(f / per));
-  const lf = f - idx * per;
+  let acc = 0;
+  let idx = n - 1;
+  let start = 0;
+  let per = 1;
+  for (let j = 0; j < n; j++) {
+    const len = (FX_WEIGHTS[j] / FX_TOTAL) * d;
+    if (f < acc + len) {
+      idx = j;
+      start = acc;
+      per = len;
+      break;
+    }
+    acc += len;
+    if (j === n - 1) {
+      start = acc - len;
+      per = len;
+    }
+  }
+  const lf = f - start;
   const fx = EFFECTS[idx];
   return (
     <AbsoluteFill>
@@ -396,11 +446,43 @@ function Montage({ f, d }: SP) {
   );
 }
 
+// "¿Y los efectos? Agárrate."
+function HoldOn({ f }: SP) {
+  const a = Math.max(0, 1 - f / 15) * 40;
+  return (
+    <Paper color={C.blue}>
+      <Center style={{ gap: 40 }}>
+        <BigWord text="¿Y los efectos?" size={140} color="#fff" style={{ transform: `scale(${pop(f, 0, 9)})` }} />
+        <div style={{ transform: `translate(${(rnd(f) - 0.5) * a}px, ${(rnd(f + 3) - 0.5) * a}px) scale(${pop(f, 8, 7)})` }}>
+          <Sticker text="Agárrate 🎤" bg={C.butter} size={110} rot={-5} />
+        </div>
+      </Center>
+    </Paper>
+  );
+}
+
+// "Ciento cuarenta y dos efectos. Y todos están incluidos."
+function Included({ f }: SP) {
+  return (
+    <Paper color={C.ink}>
+      <Particles f={f} n={30} seed={41} kind="confetti" />
+      <Center style={{ gap: 30 }}>
+        <div style={{ fontFamily: FONT, fontWeight: 800, fontSize: 420, letterSpacing: "-0.06em", color: C.butter, lineHeight: 0.85, transform: `scale(${pop(f, 0, 8)})` }}>
+          {Math.round(ease(f / 12) * EFFECTS.length)}
+        </div>
+        <div style={{ transform: `scale(${pop(f, 6)})` }}>
+          <Sticker text="efectos · todos incluidos" bg={C.coral} fg="#fff" size={70} rot={-3} />
+        </div>
+      </Center>
+    </Paper>
+  );
+}
+
 // "¿El precio? Cien dólares cada treinta segundos. Sin suscripción. Sin contratos..."
 function Price({ f, d }: SP) {
   const a = d * 0.4;
   const b = d * 0.7;
-  const p = clamp01(f / a);
+  const p = clamp01(f / 12);
   return (
     <Paper color={C.butter}>
       <Particles f={f} n={16} seed={11} kind="coins" />
@@ -552,14 +634,16 @@ function Captions({ caps, frame, hide }: { caps: Caption[]; frame: number; hide:
 // Short transition between big scenes, reusing the catalog transitions.
 const JOINS = ["whip", "flash", "circle", "zoomthru", "heart", "slide", "blinds", "ink"];
 const JOIN_FRAMES = 10;
+const MONTAGE_CUT = 8;
 
 export const Terminal: React.FC<AudioSyncedProps> = ({ narrationEndFrame }) => {
   useBrandFont();
   const caps = useCaptions();
+  const seg = useSegments();
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
   const endFrame = narrationEndFrame ?? durationInFrames - OUTRO_FRAMES;
-  const tl = useMemo(() => buildTimeline(caps ?? [], endFrame), [caps, endFrame]);
+  const tl = useMemo(() => buildTimeline(caps ?? [], endFrame, seg ?? {}), [caps, endFrame, seg]);
 
   const cuts: [number, number, (sp: SP) => React.ReactNode][] = [
     [0, tl.intro, (sp) => <Hook {...sp} />],
@@ -569,7 +653,9 @@ export const Terminal: React.FC<AudioSyncedProps> = ({ narrationEndFrame }) => {
     [tl.s[2], tl.s[3], (sp) => <Step n={3} {...sp} />],
     [tl.s[3], tl.s[4], (sp) => <Step n={4} {...sp} />],
     [tl.s[4], tl.fx, (sp) => <Step n={5} {...sp} />],
-    [tl.fx, tl.price, (sp) => <Montage {...sp} />],
+    [tl.fx, tl.rap, (sp) => <HoldOn {...sp} />],
+    [tl.rap, tl.rapEnd, (sp) => <Montage {...sp} />],
+    [tl.rapEnd, tl.price, (sp) => <Included {...sp} />],
     [tl.price, tl.comp, (sp) => <Price {...sp} />],
     [tl.comp, tl.cta, (sp) => <Closer {...sp} />],
     [tl.cta, tl.end, (sp) => <Cta {...sp} />],
@@ -582,7 +668,7 @@ export const Terminal: React.FC<AudioSyncedProps> = ({ narrationEndFrame }) => {
   // a flash of a catalog transition on each scene boundary (skips the montage, which cuts itself)
   const sinceCut = frame - a;
   const join =
-    ci > 0 && ci !== 7 && sinceCut < JOIN_FRAMES ? (
+    ci > 0 && ci !== MONTAGE_CUT && sinceCut < JOIN_FRAMES ? (
       <div style={{ position: "absolute", inset: 0, opacity: 1 - sinceCut / JOIN_FRAMES, mixBlendMode: "normal" }}>
         <TransFx v={JOINS[ci % JOINS.length]} f={JOIN_FRAMES / 2 + sinceCut / 2} d={JOIN_FRAMES} i={ci} name="" />
       </div>
@@ -598,7 +684,7 @@ export const Terminal: React.FC<AudioSyncedProps> = ({ narrationEndFrame }) => {
       <div style={{ position: "absolute", top: 60, left: 50, right: 50, height: 14, borderRadius: 99, background: "rgba(28,27,24,.15)" }}>
         <div style={{ width: `${progress * 100}%`, height: "100%", borderRadius: 99, background: C.coral }} />
       </div>
-      <Captions caps={caps ?? []} frame={frame} hide={frame >= tl.end} />
+      <Captions caps={caps ?? []} frame={frame} hide={frame >= tl.end || (frame >= tl.rap && frame < tl.rapEnd)} />
       {frame < tl.end ? (
         <div style={{ position: "absolute", right: 46, bottom: 120, display: "flex", alignItems: "center", gap: 14, opacity: 0.9 }}>
           <Logo size={70} />
