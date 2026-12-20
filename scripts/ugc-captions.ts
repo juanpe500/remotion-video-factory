@@ -27,15 +27,21 @@ const norm = (s: string) =>
 
 type Cap = { text: string; startMs: number; endMs: number; timestampMs: number | null; confidence: number | null };
 
-// Whisper fills pauses with words that were never said ("Sao", "Gracias"…). Drop any
-// caption word that isn't in the script's vocabulary; numbers are kept (whisper may
-// write "1" for "uno"). A token without a leading space continues the previous word.
+const DIGIT_WORDS: Record<string, string> = { "1": "Uno", "2": "Dos", "3": "Tres", "4": "Cuatro", "5": "Cinco" };
+
+// Whisper tokens are sub-word pieces ("ded" + "o"); a token without a leading space
+// continues the previous word, and bare punctuation always sticks to it. Merge them into
+// one caption per WORD (leading space kept, so @remotion/captions pages split correctly).
+// Then drop words that were never said — whisper fills pauses with "Sao", "Gracias"… —
+// by keeping only the script's vocabulary (plus numbers).
 function dropHallucinations(caps: Cap[], script: string): Cap[] {
   const spoken = script.replace(/\s+punto\s+com\b/gi, ".com");
   const vocab = new Set([...script.split(/\s+/), ...spoken.split(/\s+/)].map(norm).filter(Boolean));
   const words: Cap[][] = [];
   for (const c of caps) {
-    if (words.length && !c.text.startsWith(" ") && c.text.trim()) words[words.length - 1].push(c);
+    if (!c.text.trim()) continue;
+    const continues = !c.text.startsWith(" ") || norm(c.text) === "";
+    if (words.length && continues) words[words.length - 1].push(c);
     else words.push([c]);
   }
   return words
@@ -43,7 +49,12 @@ function dropHallucinations(caps: Cap[], script: string): Cap[] {
       const n = norm(w.map((t) => t.text).join(""));
       return n === "" || /^\d+$/.test(n) || vocab.has(n);
     })
-    .flat();
+    .map((w) => {
+      let text = " " + w.map((t) => t.text).join("").trim();
+      // whisper writes "1." for the spoken step "Uno:"
+      text = text.replace(/^ ([1-5])(?=\W*$)/, (_, d: string) => " " + DIGIT_WORDS[d]);
+      return { ...w[0], text, endMs: w[w.length - 1].endMs };
+    });
 }
 
 async function main() {
