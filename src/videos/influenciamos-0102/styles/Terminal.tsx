@@ -85,8 +85,8 @@ function buildTimeline(caps: Caption[], endFrame: number): Timeline {
   const ws = toWords(caps);
   const T = (endFrame / FPS) * 1000;
   let last = 0;
-  const find = (re: RegExp, after: number, fallbackFrac: number) => {
-    const hit = ws.find((o) => o.ms >= after && re.test(o.w));
+  const find = (re: RegExp, after: number, fallbackFrac: number, prev?: RegExp) => {
+    const hit = ws.find((o, j) => o.ms >= after && re.test(o.w) && (!prev || (j > 0 && prev.test(ws[j - 1].w))));
     const ms = hit ? hit.ms : fallbackFrac * T;
     last = Math.max(last + 400, ms);
     return last;
@@ -99,7 +99,8 @@ function buildTimeline(caps: Caption[], endFrame: number): Timeline {
   const s4 = find(/^(cuatro|4)$/, s3 + 500, 0.36);
   const s5 = find(/^(cinco|5)$/, s4 + 500, 0.41);
   const fx = find(/^efectos$/, s5 + 1500, 0.47);
-  const price = find(/^precio$/, fx + 5000, 0.8);
+  // "¿El precio?" — not "contador de precio" from the effects list
+  const price = find(/^precio$/, fx + 5000, 0.8, /^el$/);
   const comp = find(/^competencia$/, price + 1000, 0.88);
   const cta = find(/^entra$/, comp + 1000, 0.93);
   const toF = (ms: number) => Math.round((ms / 1000) * FPS);

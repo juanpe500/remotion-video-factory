@@ -18,6 +18,34 @@ import type { Language } from "@remotion/install-whisper-cpp";
 const WHISPER_VERSION = "1.5.5";
 const WHISPER_MODEL = (process.env.WHISPER_MODEL || "small") as "small";
 
+const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]/g, "");
+
+type Cap = { text: string; startMs: number; endMs: number; timestampMs: number | null; confidence: number | null };
+
+// Whisper fills pauses with words that were never said ("Sao", "Gracias"…). Drop any
+// caption word that isn't in the script's vocabulary; numbers are kept (whisper may
+// write "1" for "uno"). A token without a leading space continues the previous word.
+function dropHallucinations(caps: Cap[], script: string): Cap[] {
+  const spoken = script.replace(/\s+punto\s+com\b/gi, ".com");
+  const vocab = new Set([...script.split(/\s+/), ...spoken.split(/\s+/)].map(norm).filter(Boolean));
+  const words: Cap[][] = [];
+  for (const c of caps) {
+    if (words.length && !c.text.startsWith(" ") && c.text.trim()) words[words.length - 1].push(c);
+    else words.push([c]);
+  }
+  return words
+    .filter((w) => {
+      const n = norm(w.map((t) => t.text).join(""));
+      return n === "" || /^\d+$/.test(n) || vocab.has(n);
+    })
+    .flat();
+}
+
 async function main() {
   const slug = process.argv[2];
   const lang = (process.argv[3] || process.env.WHISPER_LANG || "es") as Language;
@@ -47,10 +75,11 @@ async function main() {
     language: lang,
     additionalArgs: ["-t", "4"],
   });
-  const { captions } = toCaptions({ whisperCppOutput: out });
+  const { captions: raw } = toCaptions({ whisperCppOutput: out });
+  const captions = dropHallucinations(raw, fs.readFileSync(path.join("content", slug, "script.txt"), "utf-8"));
   fs.writeFileSync(path.resolve("public", slug, "captions.json"), JSON.stringify(captions, null, 2));
   fs.unlinkSync(wavPath);
-  console.log(`[${slug}] captions: ${captions.length} tokens`);
+  console.log(`[${slug}] captions: ${captions.length} tokens (${raw.length - captions.length} dropped)`);
 }
 
 main().catch((err) => {
